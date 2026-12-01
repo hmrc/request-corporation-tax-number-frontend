@@ -47,9 +47,18 @@ class CtutrConnectorSpec extends SpecBase with WireMockHelper with ScalaFutures 
     val answers             = MockUserAnswers.minimalValidUserAnswers()
     val submission          = Submission(answers)
 
+    val expectedRequestBody: String =
+      """ |{
+        |  "companyDetails": {
+        |    "companyReferenceNumber": "1234567",
+        |    "companyName": "company name"
+        |  }
+        |}""".stripMargin
+
     "return an Submission Response when the HTTP call succeeds" in {
       server.stubFor(
         post(urlEqualTo(submissionPath))
+          .withRequestBody(equalToJson(expectedRequestBody))
           .willReturn(
             aResponse()
               .withStatus(200)
@@ -78,7 +87,7 @@ class CtutrConnectorSpec extends SpecBase with WireMockHelper with ScalaFutures 
       Await.result(futureResult, 5.seconds) mustBe None
     }
 
-    "return None when the HTTP call throws an exception" in {
+    "return None when the connection is reset" in {
       server.stubFor(
         post(urlEqualTo(submissionPath))
           .willReturn(aResponse().withFault(Fault.CONNECTION_RESET_BY_PEER))
