@@ -17,49 +17,59 @@
 package connectors
 
 import base.SpecBase
+import com.github.tomakehurst.wiremock.client.WireMock.*
+import com.github.tomakehurst.wiremock.http.Fault
 import models.{Submission, SubmissionResponse}
-import org.mockito.ArgumentMatchers.any
-import org.mockito.Mockito.*
-import org.mockito.stubbing.OngoingStubbing
 import org.scalatest.concurrent.ScalaFutures
-import play.api.libs.json.{JsValue, Json}
-import uk.gov.hmrc.http.client.{HttpClientV2, RequestBuilder}
-import uk.gov.hmrc.http.{HeaderCarrier, HttpReads, HttpResponse}
-import utils.MockUserAnswers
+import play.api.Application
+import play.api.inject.guice.GuiceApplicationBuilder
+import play.api.libs.json.Json
+import uk.gov.hmrc.http.HeaderCarrier
+import utils.{MockUserAnswers, WireMockHelper}
 
 import scala.concurrent.duration.DurationInt
-import scala.concurrent.{Await, Future}
+import scala.concurrent.Await
 
-class CtutrConnectorSpec extends SpecBase with ScalaFutures {
+class CtutrConnectorSpec extends SpecBase with WireMockHelper with ScalaFutures {
 
-  val mockRequestBuilderPost: RequestBuilder = mock(classOf[RequestBuilder])
-  val mockHttpClient: HttpClientV2           = mock(classOf[HttpClientV2])
+  lazy val connectorApp: Application =
+    new GuiceApplicationBuilder()
+      .configure("microservice.services.request-corporation-tax-number.port" -> server.port())
+      .build()
 
-  when(mockRequestBuilderPost.withBody(any[JsValue])(any(), any(), any())).thenReturn(mockRequestBuilderPost)
-  when(mockHttpClient.post(any())(any())).thenReturn(mockRequestBuilderPost)
-  when(mockRequestBuilderPost.setHeader(any())).thenReturn(mockRequestBuilderPost)
+  lazy val connector: CtutrConnector = connectorApp.injector.instanceOf[CtutrConnector]
 
-  def mockPostEndpoint(expectedResponse: Future[HttpResponse]): OngoingStubbing[Future[HttpResponse]] =
-    when(mockRequestBuilderPost.execute(any[HttpReads[HttpResponse]], any())).thenReturn(expectedResponse)
+  val submissionPath: String = "/request-corporation-tax-number/submission"
 
   "submission" must {
 
     given hc: HeaderCarrier = HeaderCarrier()
     val answers             = MockUserAnswers.minimalValidUserAnswers()
     val submission          = Submission(answers)
-    val connector           = new CtutrConnector(frontendAppConfig, mockHttpClient)
+
+    val expectedRequestBody: String =
+      """ |{
+        |  "companyDetails": {
+        |    "companyReferenceNumber": "1234567",
+        |    "companyName": "company name"
+        |  }
+        |}""".stripMargin
 
     "return an Submission Response when the HTTP call succeeds" in {
-      mockPostEndpoint(
-        Future.successful(
-          HttpResponse(
-            200,
-            """ |{
-              |  "id": "id",
-              |  "filename": "filename"
-              |}""".stripMargin
+      server.stubFor(
+        post(urlEqualTo(submissionPath))
+          .withRequestBody(equalToJson(expectedRequestBody))
+          .willReturn(
+            aResponse()
+              .withStatus(200)
+              .withHeader("Content-Type", "application/json")
+              .withBody(
+                """ |{
+                  |  "id": "id",
+                  |  "filename": "filename"
+                  |}""".stripMargin
+              )
           )
-        )
       )
 
       val futureResult = connector.ctutrSubmission(Json.toJson(submission))
@@ -68,14 +78,20 @@ class CtutrConnectorSpec extends SpecBase with ScalaFutures {
 
     "return nothing when the HTTP call fails" in {
       val enrolment = Submission(answers)
-      mockPostEndpoint(Future.successful(HttpResponse(500, "")))
+      server.stubFor(
+        post(urlEqualTo(submissionPath))
+          .willReturn(aResponse().withStatus(500))
+      )
 
       val futureResult = connector.ctutrSubmission(Json.toJson(enrolment))
       Await.result(futureResult, 5.seconds) mustBe None
     }
 
-    "return None when the HTTP call throws an exception" in {
-      mockPostEndpoint(Future.failed(new RuntimeException("connection refused")))
+    "return None when the connection is reset" in {
+      server.stubFor(
+        post(urlEqualTo(submissionPath))
+          .willReturn(aResponse().withFault(Fault.CONNECTION_RESET_BY_PEER))
+      )
 
       val futureResult = connector.ctutrSubmission(Json.toJson(submission))
       Await.result(futureResult, 5.seconds) mustBe None
